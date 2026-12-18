@@ -1,0 +1,6 @@
+engine/build/
+survey/score_gguf
+corpus/
+__pycache__/
+*.part
+*.detz

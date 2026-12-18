@@ -1,0 +1,16 @@
+{"file": "code.txt", "codec": "gzip-9", "raw_bytes": 1000000, "comp_bytes": 282835, "bpb": 2.26268, "ratio": 3.5356303144943166, "enc_MB_s": 19.04423787991399, "dec_MB_s": 264.2626516957812}
+{"file": "code.txt", "codec": "zstd-19", "raw_bytes": 1000000, "comp_bytes": 232064, "bpb": 1.856512, "ratio": 4.309156094870381, "enc_MB_s": 5.411279158834885, "dec_MB_s": 303.85734733390007}
+{"file": "code.txt", "codec": "xz-9", "raw_bytes": 1000000, "comp_bytes": 227004, "bpb": 1.816032, "ratio": 4.405208718789096, "enc_MB_s": 5.92520777314048, "dec_MB_s": 138.13106733461305}
+{"file": "code.txt", "codec": "brotli-11", "raw_bytes": 1000000, "comp_bytes": 223323, "bpb": 1.786584, "ratio": 4.4778191229743465, "enc_MB_s": 1.0605746928254187, "dec_MB_s": 268.4863598601772}
+{"file": "en_postcutoff.txt", "codec": "gzip-9", "raw_bytes": 500000, "comp_bytes": 189995, "bpb": 3.03992, "ratio": 2.6316482012684546, "enc_MB_s": 19.71532723437891, "dec_MB_s": 193.00585395959024}
+{"file": "en_postcutoff.txt", "codec": "zstd-19", "raw_bytes": 500000, "comp_bytes": 163430, "bpb": 2.61488, "ratio": 3.0594138163127944, "enc_MB_s": 5.004603835157199, "dec_MB_s": 216.99806614315938}
+{"file": "en_postcutoff.txt", "codec": "xz-9", "raw_bytes": 500000, "comp_bytes": 159900, "bpb": 2.5584, "ratio": 3.1269543464665417, "enc_MB_s": 5.498455077003695, "dec_MB_s": 91.3843393450566}
+{"file": "en_postcutoff.txt", "codec": "brotli-11", "raw_bytes": 500000, "comp_bytes": 151566, "bpb": 2.425056, "ratio": 3.2988928915455973, "enc_MB_s": 0.9872199890438086, "dec_MB_s": 163.4446280828115}
+{"file": "logs_json.txt", "codec": "gzip-9", "raw_bytes": 1000000, "comp_bytes": 263260, "bpb": 2.10608, "ratio": 3.798526171845324, "enc_MB_s": 29.47559844913447, "dec_MB_s": 266.32052099743925}
+{"file": "logs_json.txt", "codec": "zstd-19", "raw_bytes": 1000000, "comp_bytes": 173216, "bpb": 1.385728, "ratio": 5.773138740070201, "enc_MB_s": 5.50874526803152, "dec_MB_s": 338.1540573734223}
+{"file": "logs_json.txt", "codec": "xz-9", "raw_bytes": 1000000, "comp_bytes": 167048, "bpb": 1.336384, "ratio": 5.986303337962741, "enc_MB_s": 7.873491881884841, "dec_MB_s": 145.83158642681167}
+{"file": "logs_json.txt", "codec": "brotli-11", "raw_bytes": 1000000, "comp_bytes": 161188, "bpb": 1.289504, "ratio": 6.203935776856838, "enc_MB_s": 1.179291892865073, "dec_MB_s": 269.68905394710265}
+{"file": "nl_postcutoff.txt", "codec": "gzip-9", "raw_bytes": 500000, "comp_bytes": 189216, "bpb": 3.027456, "ratio": 2.6424826653137155, "enc_MB_s": 16.586755548364508, "dec_MB_s": 205.73185415773958}
+{"file": "nl_postcutoff.txt", "codec": "zstd-19", "raw_bytes": 500000, "comp_bytes": 160015, "bpb": 2.56024, "ratio": 3.1247070587132457, "enc_MB_s": 4.811860582012271, "dec_MB_s": 218.18073918914618}
+{"file": "nl_postcutoff.txt", "codec": "xz-9", "raw_bytes": 500000, "comp_bytes": 156624, "bpb": 2.505984, "ratio": 3.192358770048013, "enc_MB_s": 5.148739569068, "dec_MB_s": 89.7597257537364}
+{"file": "nl_postcutoff.txt", "codec": "brotli-11", "raw_bytes": 500000, "comp_bytes": 155114, "bpb": 2.481824, "ratio": 3.2234356666709645, "enc_MB_s": 0.9982354630923528, "dec_MB_s": 175.07842637191158}
