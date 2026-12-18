@@ -35,3 +35,25 @@ Saved for after CPU + GPU deterministic engine milestones are complete.
   - Can even branch top-2 on low-confidence early exits (tree speculation) when $B$ has spare compute headroom.
 
 
+## 5. Nano-scale Engram tables and MoE (especially for x86-64 assembly)
+- **Engram tables (hashed N-gram embedding lookups):** move static local memorization out of the transformer
+  FFN into a cheap hash-indexed table (one gather per step, no extra FLOPs).
+  - x86-64 is a strong fit: opcode prefixes, REX+ModR/M+SIB combos, prologues (`f3 0f 1e fa`, `48 89 e5`) and common
+    idioms are local n-gram patterns. A tiny backbone could spend its capacity on control flow and register
+    allocation instead of memorizing encodings.
+  - Hardware: a table fits in the 7950X's 64 MB L3, or in external SDRAM/PSRAM on a Gowin board (one small row read per byte).
+- **Nano MoE:** top-1/top-2 tiny experts specialised by domain (prose / code / JSON / asm) at constant FLOPs.
+  Caveat: at B=1 inactive experts still occupy memory (hurting L3/SRAM fit); with batched blocks (B=32..64)
+  it is closer to free capacity. Open question whether either pays off at 1M-5M params; needs an ablation.
+
+## 6. Tangent: generative / diffusion image compression
+- **Idea:** store only the information the diffusion/flow prior cannot hallucinate, and let a deterministic
+  decoder fill in the rest. Image "information" is again surprise: which patches does the prior get wrong?
+- **Things to explore:**
+  - What removal looks like: JPEG-like DCT coarse base, adaptive quadtree (subdivide only where error/surprise is high),
+    or progressive latent residuals.
+  - Prompt vs. direct representation: ship a text caption (cheap, lossy, verbose in what it misses), or compress the
+    vision-encoder / media-projector tokens directly (closer to the model's native semantic space).
+  - Determinism: diffusion sampling would need the same bit-exact integer treatment as the LLM path
+    (fixed noise seeds, integer kernels), otherwise decoders on different hardware diverge.
+  - Theory: perception-distortion-rate trade-off (Blau & Michaeli); exact lossless would need residual or bits-back coding.
