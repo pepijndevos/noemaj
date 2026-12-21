@@ -13,7 +13,7 @@ Pretrained small language models (135M–1B parameters) predict unseen text and 
 The catch is **determinism**: compression runs as parallel *prefill*, while decompression runs as autoregressive *decode*. In standard LLM engines, floating-point reassociation, FMA contraction, vendor `libm`/SFU transcendentals, and FlashAttention tiling cause slight numerical drift across batch sizes, compilers, and GPU vendors. A single 1-bit difference in a probability table breaks arithmetic decoding completely.
 
 **Noemaj** solves this by treating the inference math as the file format itself:
-- **Hybrid Option A+ arithmetic:** exact associative `int32` matrix multiplications (W8A8 and per-group W4A8) paired with zero-`libm`, pure-integer nonlinearities (`declared_exp_q32`, 0-ULP `rsqrt_exact`, Q14 RoPE, Q8 KV cache).
+- **Hybrid integer / specified-float arithmetic:** exact associative `int32` matrix multiplications (W8A8 and per-group W4A8) paired with zero-`libm`, pure-integer nonlinearities (`declared_exp_q32`, 0-ULP `rsqrt_exact`, Q14 RoPE, Q8 KV cache).
 - **0-bit diff across backends:** Scalar CPU, AVX-512 VNNI, NVIDIA CUDA (INT8 WMMA), and AMD HIP (`sdot4`) produce **bit-identical** logits, 24-bit CDFs, and `.detz` archives—with `prefill == decode == any chunking == any batch size`.
 - **Exact speculative decompression:** an L1-resident n-gram suffix-copy proposer verifies draft tokens in VRAM with zero logit transfer and zero bitstream change (up to **1.91×** faster single-stream GPU decode on logs/JSON).
 - **Tokenizer-free decoder:** raw-byte BPE encoding handles arbitrary bytes (NULs, invalid UTF-8, literal special tokens), while decoding uses only a `vocab[id] → bytes` lookup table.

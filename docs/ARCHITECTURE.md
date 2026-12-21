@@ -48,8 +48,8 @@ Standard GPU/CPU inference engines (`llama.cpp`, `vLLM`, `PyTorch`) cannot guara
 
 ## 3. Noemaj's Design Choices
 
-### 3.1 Hybrid Option A+ Arithmetic
-Instead of fighting float non-associativity in matrix multiplications or taking the accuracy/complexity hit of all-fixed-point activations everywhere, Noemaj uses **Hybrid Option A+**:
+### 3.1 Hybrid Integer / Specified-Float Arithmetic
+Instead of fighting float non-associativity in matrix multiplications or taking the accuracy/complexity hit of all-fixed-point activations everywhere, Noemaj combines exact integer matrix multiplications with strictly specified, `libm`-free glue:
 
 - **Exact integer matmuls:** weights are canonical symmetric `int8_t` in `[-127, +127]` (excluding `-128` so signed negation and x86 VNNI `+128` bias subtraction never overflow) or per-group `G=64` symmetric `int4` (`[-7, +7]`). Activations are dynamically quantized per token to `int8_t[-127, +127]`. Accumulation is exact `int32_t`, which is strictly associative regardless of tiling, SIMD width, or tensor-core layout (`vpdpbusd` on AVX-512 VNNI, Turing INT8 `wmma` on CUDA `sm_75`, `sdot4` on AMD RDNA 3 `gfx1102`).
 - **Zero-`libm`, pure-integer nonlinearities:** `declared_exp_q32` (Q32 range reduction + 64-bit integer Horner polynomial + direct IEEE-754 bit synthesis), 0-ULP `rsqrt_exact` via integer-dyadic bisection, two-branch SwiGLU, and `int16` Q14 RoPE tables. All vendor `libm` and GPU SFU calls are banned, and compilers run with `-ffp-contract=off` / `--fmad=false -ftz=false`.

@@ -6,7 +6,7 @@ Status as of **2026-12-21**. Items marked `[x]` are implemented and verified.
 
 ## Done
 - [x] **Model & quantization survey** ([benchmarks/results/model_survey.md](benchmarks/results/model_survey.md)) across post-cutoff English, Dutch, source code, and logs/JSON.
-- [x] **Locked numerical spec** ([docs/SPEC.md](docs/SPEC.md)): Hybrid Option A+, W8A8 & W4A8 (`G=64`), Q8 KV cache, 24-bit CDF (256-chunk tree sum), 256-bucket rANS.
+- [x] **Locked numerical spec** ([docs/SPEC.md](docs/SPEC.md)): exact `int32` matmuls + pure-integer nonlinearities, W8A8 & W4A8 (`G=64`), Q8 KV cache, 24-bit CDF (256-chunk tree sum), 256-bucket rANS.
 - [x] **CPU backends (0-bit diff):** Scalar oracle + AVX-512 VNNI (batched prefill GEMM, AVX-512 causal attention, batched multi-block CPU decode, register-blocked zero-alloc AVX-512 VNNI W4A8).
 - [x] **GPU backends (0-bit diff vs CPU, identical archives):**
   - NVIDIA CUDA (`sm_75`): Turing INT8 Tensor Core WMMA, `int4` vectorized kernels, batched prefill, parallel Hillis-Steele zero-scratch CDF, pinned host staging, CUDA Graphs, W4A8 kernels.
