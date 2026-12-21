@@ -16,7 +16,7 @@ cuda: build/test_cuda_parity build/detzip_cuda
 
 hip: build/test_hip_parity build/detzip_hip
 
-build/detzip_hip: src/detzip.cpp build/det_oracle.o build/det_hip.o include/det_tokenizer.hpp include/det_container.hpp include/det_hip.hpp
+build/detzip_hip: src/detzip.cpp build/det_oracle.o build/det_hip.o include/det_tokenizer.hpp include/det_container.hpp include/det_hip.hpp include/det_speculative.hpp
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) -DDET_ENABLE_HIP src/detzip.cpp build/det_oracle.o build/det_hip.o $(LDFLAGS) $(HIP_LDFLAGS) -o $@
 
@@ -36,7 +36,7 @@ build/test_determinism: tests/test_determinism.cpp build/det_oracle.o
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) tests/test_determinism.cpp build/det_oracle.o $(LDFLAGS) -o $@
 
-build/detzip: src/detzip.cpp build/det_oracle.o include/det_tokenizer.hpp include/det_container.hpp
+build/detzip: src/detzip.cpp build/det_oracle.o include/det_tokenizer.hpp include/det_container.hpp include/det_speculative.hpp
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) src/detzip.cpp build/det_oracle.o $(LDFLAGS) -o $@
 
@@ -44,7 +44,7 @@ build/test_cuda_parity: tests/test_cuda_parity.cpp build/det_oracle.o build/det_
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) tests/test_cuda_parity.cpp build/det_oracle.o build/det_cuda.o $(LDFLAGS) $(CUDA_LDFLAGS) -o $@
 
-build/detzip_cuda: src/detzip.cpp build/det_oracle.o build/det_cuda.o include/det_tokenizer.hpp include/det_container.hpp include/det_cuda.hpp
+build/detzip_cuda: src/detzip.cpp build/det_oracle.o build/det_cuda.o include/det_tokenizer.hpp include/det_container.hpp include/det_cuda.hpp include/det_speculative.hpp
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) -DDET_ENABLE_CUDA src/detzip.cpp build/det_oracle.o build/det_cuda.o $(LDFLAGS) $(CUDA_LDFLAGS) -o $@
 

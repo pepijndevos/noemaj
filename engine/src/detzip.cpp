@@ -9,6 +9,7 @@
 #include "det_gguf.hpp"
 #include "det_model.hpp"
 #include "det_sha256.hpp"
+#include "det_speculative.hpp"
 #include "det_tokenizer.hpp"
 #ifdef DET_ENABLE_CUDA
 #include "det_cuda.hpp"
@@ -117,7 +118,8 @@ static std::vector<uint8_t> decompress_archive(const DetModelWeights & weights,
                                                const ByteBpeTokenizer & tok,
                                                const std::array<uint8_t, 32> & model_hash,
                                                const DetzArchive & ar,
-                                               int n_threads) {
+                                               int n_threads,
+                                               int spec_k) {
     if (ar.model_sha256 != model_hash) {
         throw std::runtime_error("Model SHA-256 mismatch! Archive was compressed with a different model/quant.");
     }
@@ -127,18 +129,24 @@ static std::vector<uint8_t> decompress_archive(const DetModelWeights & weights,
     std::vector<std::string> decoded_blocks(n_blocks);
 
     // Only batch multiple blocks per thread once all worker threads are saturated!
-    const size_t B_grp = std::min<size_t>(8U, std::max<size_t>(1U, n_blocks / static_cast<size_t>(std::max(1, n_threads))));
+    const size_t B_grp = (spec_k > 0)
+        ? 1U
+        : std::min<size_t>(8U, std::max<size_t>(1U, n_blocks / static_cast<size_t>(std::max(1, n_threads))));
+    const int32_t eff_spec_k = (spec_k > 0) ? spec_k : 0;
 
     const size_t n_groups = (n_blocks + B_grp - 1U) / B_grp;
     const int workers = std::max(1, std::min<int>(n_threads, static_cast<int>(n_groups)));
     std::atomic<size_t> next_grp{0};
 
     auto worker_fn = [&]() {
-        ScalarOracle oracle(weights, static_cast<int32_t>(ar.block_size) + 16, /*use_vnni=*/true,
+        ScalarOracle oracle(weights, static_cast<int32_t>(ar.block_size) + 32, /*use_vnni=*/true,
                             static_cast<int32_t>(B_grp));
         const int32_t V = weights.cfg.vocab_size;
         std::vector<float> step_logits;
         Cdf24 cdf;
+        SuffixCopyProposer proposer;
+        std::vector<int32_t> draft(std::max<int32_t>(1, eff_spec_k));
+        std::vector<int32_t> inp(std::max<int32_t>(1, eff_spec_k) + 1);
 
         while (true) {
             const size_t g = next_grp.fetch_add(1U);
@@ -146,6 +154,40 @@ static std::vector<uint8_t> decompress_archive(const DetModelWeights & weights,
 
             const size_t b0 = g * B_grp;
             const int32_t B = static_cast<int32_t>(std::min<size_t>(B_grp, n_blocks - b0));
+            if (B == 1 && eff_spec_k > 0) {
+                const auto & blk = ar.blocks[b0];
+                Rans24::Decoder dec;
+                dec.init(blk.rans_bytes.data(), blk.rans_bytes.size());
+                decoded_blocks[b0].reserve(blk.n_tokens * 4U);
+                proposer.reset(blk.n_tokens);
+                oracle.reset_kv();
+
+                int32_t cur = weights.cfg.bos_id;
+                uint32_t pos = 0;
+                while (pos < blk.n_tokens) {
+                    const int32_t rem = static_cast<int32_t>(blk.n_tokens - pos);
+                    const int32_t k = proposer.propose(draft.data(), std::min(eff_spec_k, rem - 1));
+                    inp[0] = cur;
+                    for (int32_t j = 0; j < k; ++j) inp[j + 1] = draft[j];
+
+                    oracle.forward_chunk(inp.data(), k + 1, static_cast<int32_t>(pos), step_logits, nullptr);
+                    for (int32_t j = 0; j <= k; ++j) {
+                        cdf.build_from_logits(step_logits.data() + static_cast<size_t>(j) * V, V);
+                        const int32_t sym = cdf.lookup(dec.peek_slot());
+                        dec.advance(cdf.cdf[sym], cdf.freq[sym]);
+                        decoded_blocks[b0].append(tok.token_bytes(sym));
+                        proposer.push(sym);
+                        cur = sym;
+                        ++pos;
+                        if (j < k && sym != draft[j]) break;
+                    }
+                }
+                if (dec.x != Rans24::RANS_L || dec.ptr != dec.end) {
+                    throw std::runtime_error("rANS final state mismatch in block " + std::to_string(b0));
+                }
+                continue;
+            }
+
             uint32_t max_len = 0;
             std::vector<Rans24::Decoder> decs(B);
             std::vector<int32_t> cur(B, weights.cfg.bos_id);
@@ -286,7 +328,8 @@ static std::vector<uint8_t> decompress_archive_gpu(const DetModelWeights & weigh
                                                    const ByteBpeTokenizer & tok,
                                                    const std::array<uint8_t, 32> & model_hash,
                                                    const DetzArchive & ar,
-                                                   int max_batch) {
+                                                   int max_batch,
+                                                   int spec_k) {
     if (ar.model_sha256 != model_hash) {
         throw std::runtime_error("Model SHA-256 mismatch!");
     }
@@ -294,11 +337,80 @@ static std::vector<uint8_t> decompress_archive_gpu(const DetModelWeights & weigh
 
     const size_t n_blocks = ar.blocks.size();
     std::vector<std::string> decoded_blocks(n_blocks);
-    const int32_t B_cap = std::max(1, std::min<int32_t>(max_batch, static_cast<int32_t>(n_blocks)));
-    GpuEngineT gpu(weights, B_cap, static_cast<int32_t>(ar.block_size) + 16);
+    const int32_t B_cap = (spec_k > 0) ? 1 : std::max(1, std::min<int32_t>(max_batch, static_cast<int32_t>(n_blocks)));
+    const int32_t eff_spec_k = (spec_k > 0) ? spec_k : ((spec_k < 0 && B_cap == 1) ? 15 : 0);
+    GpuEngineT gpu(weights, B_cap, static_cast<int32_t>(ar.block_size) + 32);
 
     for (size_t b0 = 0; b0 < n_blocks; b0 += static_cast<size_t>(B_cap)) {
         const int32_t B = static_cast<int32_t>(std::min<size_t>(B_cap, n_blocks - b0));
+        if (B == 1 && eff_spec_k > 0) {
+            const auto & blk = ar.blocks[b0];
+            Rans24::Decoder dec;
+            dec.init(blk.rans_bytes.data(), blk.rans_bytes.size());
+            decoded_blocks[b0].reserve(blk.n_tokens * 4U);
+            SuffixCopyProposer proposer;
+            proposer.reset(blk.n_tokens);
+            gpu.reset_kv();
+
+            std::vector<int32_t> draft(eff_spec_k);
+            std::vector<int32_t> inp(eff_spec_k + 1);
+            std::vector<RansSymbol> draft_rs(eff_spec_k);
+
+            int32_t cur = weights.cfg.bos_id;
+            uint32_t pos = 0;
+            while (pos < blk.n_tokens) {
+                const int32_t rem = static_cast<int32_t>(blk.n_tokens - pos);
+                const int32_t k = proposer.propose(draft.data(), std::min(eff_spec_k, rem - 1));
+                if (k == 0) {
+                    const uint32_t slot = dec.peek_slot();
+                    int32_t sym = 0;
+                    RansSymbol rs{};
+                    gpu.decompress_step_batch(&cur, &slot, 1, static_cast<int32_t>(pos), &sym, &rs);
+                    dec.advance(rs.low, rs.freq);
+                    decoded_blocks[b0].append(tok.token_bytes(sym));
+                    proposer.push(sym);
+                    cur = sym;
+                    ++pos;
+                    continue;
+                }
+
+                inp[0] = cur;
+                for (int32_t j = 0; j < k; ++j) inp[j + 1] = draft[j];
+                gpu.spec_verify_prefill(inp.data(), draft.data(), k, static_cast<int32_t>(pos), draft_rs.data());
+
+                int32_t j_miss = k;
+                for (int32_t j = 0; j < k; ++j) {
+                    const uint32_t slot = dec.peek_slot();
+                    const RansSymbol rs = draft_rs[j];
+                    if (slot >= rs.low && slot < rs.low + rs.freq) {
+                        dec.advance(rs.low, rs.freq);
+                        const int32_t sym = draft[j];
+                        decoded_blocks[b0].append(tok.token_bytes(sym));
+                        proposer.push(sym);
+                        cur = sym;
+                        ++pos;
+                    } else {
+                        j_miss = j;
+                        break;
+                    }
+                }
+                // Resolve the mismatch token (or bonus (k+1)-th token when j_miss == k)
+                const uint32_t slot = dec.peek_slot();
+                int32_t sym = 0;
+                RansSymbol rs{};
+                gpu.spec_resolve_slot(j_miss, slot, &sym, &rs);
+                dec.advance(rs.low, rs.freq);
+                decoded_blocks[b0].append(tok.token_bytes(sym));
+                proposer.push(sym);
+                cur = sym;
+                ++pos;
+            }
+            if (dec.x != Rans24::RANS_L || dec.ptr != dec.end) {
+                throw std::runtime_error("rANS final state mismatch in block " + std::to_string(b0));
+            }
+            continue;
+        }
+
         uint32_t max_len = 0;
         std::vector<Rans24::Decoder> decs(B);
         std::vector<int32_t> cur(B, weights.cfg.bos_id);
@@ -366,6 +478,7 @@ int main(int argc, char ** argv) {
     bool use_hip = false;
     bool use_w4 = false;
     int gpu_batch = 32;
+    int spec_k = -1; // -1=auto (K=15 GPU / K=7 CPU for single-stream), 0=off, >0=force K
     (void)gpu_batch;
 
     int arg_i = 4;
@@ -382,6 +495,7 @@ int main(int argc, char ** argv) {
         else if (a == "--hip") use_hip = true;
         else if (a == "--w4") use_w4 = true;
         else if (a == "--batch" && arg_i + 1 < argc) gpu_batch = std::stoi(argv[++arg_i]);
+        else if (a == "--spec-k" && arg_i + 1 < argc) spec_k = std::stoi(argv[++arg_i]);
         else { std::cerr << "Unknown arg: " << a << "\n"; return 1; }
     }
 
@@ -406,16 +520,16 @@ int main(int argc, char ** argv) {
     };
     auto do_decompress = [&](const DetzArchive & ar) {
 #ifdef DET_ENABLE_CUDA
-        if (use_cuda) return decompress_archive_gpu<CudaEngine>(weights, tok, model_hash, ar, gpu_batch);
+        if (use_cuda) return decompress_archive_gpu<CudaEngine>(weights, tok, model_hash, ar, gpu_batch, spec_k);
 #else
         if (use_cuda) throw std::runtime_error("Built without CUDA support");
 #endif
 #ifdef DET_ENABLE_HIP
-        if (use_hip) return decompress_archive_gpu<HipEngine>(weights, tok, model_hash, ar, gpu_batch);
+        if (use_hip) return decompress_archive_gpu<HipEngine>(weights, tok, model_hash, ar, gpu_batch, spec_k);
 #else
         if (use_hip) throw std::runtime_error("Built without HIP support");
 #endif
-        return decompress_archive(weights, tok, model_hash, ar, n_threads);
+        return decompress_archive(weights, tok, model_hash, ar, n_threads, spec_k);
     };
 
     if (cmd == "compress") {

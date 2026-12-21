@@ -47,6 +47,15 @@ public:
                                int32_t batch_size, int32_t pos,
                                int32_t * syms_out, RansSymbol * rans_out);
 
+    // Exact speculative decompression for single stream (B=1) at `start_pos`:
+    // Runs backbone + lm_head on `inp[0..k]` (T = k + 1), keeps logits in VRAM, and returns
+    // exact (low, freq) for `draft[0..k-1]` in `draft_rans_out`.
+    void spec_verify_prefill(const int32_t * inp, const int32_t * draft, int32_t k, int32_t start_pos,
+                             RansSymbol * draft_rans_out);
+
+    // Resolves the single mismatch (or bonus k-th) token at offset `j` in [0..k] from VRAM logits.
+    void spec_resolve_slot(int32_t j, uint32_t slot, int32_t * sym_out, RansSymbol * rans_out);
+
     const ModelConfig & cfg() const { return cfg_; }
 
 private:

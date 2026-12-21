@@ -14,6 +14,8 @@
 #define cudaGetErrorString hipGetErrorString
 #define cudaMalloc hipMalloc
 #define cudaFree(p) (void)hipFree(p)
+#define cudaMallocHost hipHostMalloc
+#define cudaFreeHost(p) (void)hipHostFree(p)
 #define cudaMemcpy hipMemcpy
 #define cudaMemcpyAsync hipMemcpyAsync
 #define cudaMemset hipMemset
@@ -39,6 +41,7 @@ __device__ inline int32_t det_hip_sdot4(int32_t a, int32_t b, int32_t c) {
 }
 #define DET_DP4A(a, b, c) det_hip_sdot4((a), (b), (c))
 #define DET_SHFL_DOWN(v, off) __shfl_down((v), (off), 32)
+#define DET_SHFL(v, src) __shfl((v), (src), 32)
 
 #define CudaEngine HipEngine
 #include "det_cuda.cu"

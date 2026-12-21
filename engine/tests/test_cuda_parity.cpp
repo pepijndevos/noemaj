@@ -3,6 +3,7 @@
 #include "det_gguf.hpp"
 #include "det_model.hpp"
 #include "det_sha256.hpp"
+#include "det_speculative.hpp"
 
 #include <chrono>
 #include <cstdio>
@@ -132,5 +133,109 @@ int main(int argc, char ** argv) {
     }
 
     std::cout << "  PASS (Cross-hardware RTX 5000 CUDA <-> CPU Scalar rANS round-trip 100% bit-exact!)\n";
+
+    // 5. W4A8 (G=64) GPU parity check at B=1 (dp4a) and B=8 (tiled)
+    {
+        DetModelWeights w4 = weights;
+        convert_backbone_to_w4a8(w4);
+        ScalarOracle cpu_w4(w4, 256, /*use_vnni=*/false);
+        std::vector<float> cpu_w4_logits;
+        std::vector<LayerTrace> cpu_w4_trace;
+        cpu_w4.forward_chunk(seq.data(), 8, 0, cpu_w4_logits, &cpu_w4_trace);
+
+        CudaEngine gpu_w4(w4, /*max_batch=*/8, /*max_ctx=*/256);
+        for (int32_t B : {1, 8}) {
+            gpu_w4.reset_kv();
+            std::vector<int32_t> step_toks(B);
+            std::vector<float> gpu_logits;
+            for (int32_t t = 0; t < 8; ++t) {
+                for (int32_t b = 0; b < B; ++b) {
+                    step_toks[b] = (b == 0) ? seq[t] : ((seq[t] + 137 * b) % V);
+                }
+                LayerTrace gt;
+                gpu_w4.forward_step_batch(step_toks.data(), B, t, gpu_logits, &gt);
+                for (int32_t l = 0; l < w4.cfg.n_layers; ++l) {
+                    require(gt.layer_sha256[l] == cpu_w4_trace[t].layer_sha256[l], "W4A8 CUDA layer hash mismatch");
+                }
+                require(gt.logits_sha256 == cpu_w4_trace[t].logits_sha256, "W4A8 CUDA logits hash mismatch");
+                require(gt.cdf_sha256 == cpu_w4_trace[t].cdf_sha256, "W4A8 CUDA CDF hash mismatch");
+            }
+            std::cout << "  PASS (0-bit diff: W4A8 CPU Scalar == RTX 5000 CUDA at B=" << B << ")\n";
+        }
+    }
+
+    // 6. GPU Exact Speculative Decompression parity check (repetitive sequence)
+    {
+        std::vector<int32_t> rseq = {
+            weights.cfg.bos_id, 100, 200, 300, 400, 500, 600, 700, 800,
+            100, 200, 300, 400, 500, 600, 700, 800,
+            100, 200, 300, 400, 999, 600, 700, 800
+        };
+        for (auto & t : rseq) t = ((t % V) + V) % V;
+        const int32_t RM = static_cast<int32_t>(rseq.size()) - 1;
+        std::vector<int32_t> rpay(rseq.begin() + 1, rseq.end());
+        std::vector<RansSymbol> rsyms(RM);
+        gpu.reset_kv();
+        gpu.compress_chunk_batch(rseq.data(), rpay.data(), 1, 0, RM, rsyms.data());
+        const auto rbs = Rans24::encode_block(rsyms);
+
+        Rans24::Decoder dec;
+        dec.init(rbs.data(), rbs.size());
+        gpu.reset_kv();
+        SuffixCopyProposer prop;
+        prop.reset(RM);
+        std::vector<int32_t> rec;
+        std::vector<int32_t> draft(7), sinp(8);
+        std::vector<RansSymbol> drs(7);
+        int32_t cur = weights.cfg.bos_id;
+        int32_t pos = 0;
+        int32_t accepts = 0;
+        while (pos < RM) {
+            const int32_t k = prop.propose(draft.data(), std::min<int32_t>(7, RM - pos - 1));
+            if (k == 0) {
+                const uint32_t slot = dec.peek_slot();
+                int32_t sym = 0;
+                RansSymbol rs{};
+                gpu.decompress_step_batch(&cur, &slot, 1, pos, &sym, &rs);
+                dec.advance(rs.low, rs.freq);
+                rec.push_back(sym);
+                prop.push(sym);
+                cur = sym;
+                ++pos;
+                continue;
+            }
+            sinp[0] = cur;
+            for (int32_t j = 0; j < k; ++j) sinp[j + 1] = draft[j];
+            gpu.spec_verify_prefill(sinp.data(), draft.data(), k, pos, drs.data());
+            int32_t j_miss = k;
+            for (int32_t j = 0; j < k; ++j) {
+                const uint32_t slot = dec.peek_slot();
+                if (slot >= drs[j].low && slot < drs[j].low + drs[j].freq) {
+                    dec.advance(drs[j].low, drs[j].freq);
+                    rec.push_back(draft[j]);
+                    prop.push(draft[j]);
+                    cur = draft[j];
+                    ++pos;
+                    ++accepts;
+                } else {
+                    j_miss = j;
+                    break;
+                }
+            }
+            const uint32_t slot = dec.peek_slot();
+            int32_t sym = 0;
+            RansSymbol rs{};
+            gpu.spec_resolve_slot(j_miss, slot, &sym, &rs);
+            dec.advance(rs.low, rs.freq);
+            rec.push_back(sym);
+            prop.push(sym);
+            cur = sym;
+            ++pos;
+        }
+        require(rec == rpay, "CUDA speculative decompression exact match");
+        require(dec.x == Rans24::RANS_L && dec.ptr == dec.end, "CUDA speculative rANS final state");
+        require(accepts > 0, "CUDA speculative accepts > 0");
+        std::cout << "  PASS (CUDA exact speculative decompression: " << RM << " toks, " << accepts << " spec accepts)\n";
+    }
     return 0;
 }

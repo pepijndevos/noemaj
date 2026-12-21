@@ -179,17 +179,128 @@ void matmat_w8a8_vnni_tile(const W8Matrix & W, const uint8_t * qx_u8, int32_t x_
 
 // Vectorized AVX-512 VNNI W4A8 matmat (G=64): uses w_u8 = (w + 8) in [1, 15] directly with signed qx!
 // Pre-splits each 64-byte group of qx into [even_32, odd_32] so unpacking nibbles needs zero shuffles!
+// Register-blocked in TB chunks + 4-row unrolled for M==1, with zero per-call heap allocations.
+template <int TB>
 __attribute__((noipa))
-void matmat_w4a8_vnni(const W8Matrix & W, const int8_t * qx, int32_t x_stride,
-                      const float * scale_x, float * y, int32_t y_stride, int32_t M) {
+void matmat_w4a8_vnni_tile(const W8Matrix & W, const int8_t * qx_split, const int32_t * qx_gsum,
+                           const float * scale_x, float * y, int32_t y_stride) {
     constexpr int32_t G = 64;
     const int32_t rows = W.rows;
     const int32_t cols = W.cols;
     const int32_t ng = cols / G;
+    const __m256i v_mask = _mm256_set1_epi8(0x0F);
 
-    // Pre-split qx[M, cols] into [M, ng, 64] (even 32 bytes then odd 32 bytes) + group sums [M, ng]
-    std::vector<int8_t> qx_split(static_cast<size_t>(M) * cols);
-    std::vector<int32_t> qx_gsum(static_cast<size_t>(M) * ng);
+    for (int32_t r = 0; r < rows; ++r) {
+        const uint8_t * wr = W.w4_data.data() + static_cast<size_t>(r) * (cols / 2);
+        const float * gs = W.w4_scale.data() + static_cast<size_t>(r) * ng;
+        float sums[TB];
+        for (int t = 0; t < TB; ++t) sums[t] = 0.0f;
+
+        for (int32_t g = 0; g < ng; ++g) {
+            const __m256i p = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(wr + g * 32));
+            const __m256i lo = _mm256_and_si256(p, v_mask);
+            const __m256i hi = _mm256_and_si256(_mm256_srli_epi16(p, 4), v_mask);
+            const __m512i w_u8 = _mm512_inserti64x4(_mm512_castsi256_si512(lo), hi, 1);
+            const float gscale = gs[g];
+
+            for (int t = 0; t < TB; ++t) {
+                const __m512i vx = _mm512_loadu_si512(
+                    reinterpret_cast<const __m512i *>(qx_split + static_cast<size_t>(t) * cols + g * G));
+                const __m512i acc_v = _mm512_dpbusd_epi32(_mm512_setzero_si512(), w_u8, vx);
+                const int32_t acc = _mm512_reduce_add_epi32(acc_v) - qx_gsum[static_cast<size_t>(t) * ng + g];
+                sums[t] = sums[t] + (static_cast<float>(acc) * (gscale * scale_x[t]));
+            }
+        }
+        for (int t = 0; t < TB; ++t) {
+            y[static_cast<size_t>(t) * y_stride + r] = sums[t];
+        }
+    }
+}
+
+__attribute__((noipa))
+void matvec_w4a8_vnni_4row(const W8Matrix & W, const int8_t * qx_split, const int32_t * qx_gsum,
+                           float scale_x, float * y) {
+    constexpr int32_t G = 64;
+    const int32_t rows = W.rows;
+    const int32_t cols = W.cols;
+    const int32_t ng = cols / G;
+    const int32_t row_bytes = cols / 2;
+    const __m256i v_mask = _mm256_set1_epi8(0x0F);
+
+    int32_t r = 0;
+    for (; r + 3 < rows; r += 4) {
+        const uint8_t * wr0 = W.w4_data.data() + static_cast<size_t>(r + 0) * row_bytes;
+        const uint8_t * wr1 = W.w4_data.data() + static_cast<size_t>(r + 1) * row_bytes;
+        const uint8_t * wr2 = W.w4_data.data() + static_cast<size_t>(r + 2) * row_bytes;
+        const uint8_t * wr3 = W.w4_data.data() + static_cast<size_t>(r + 3) * row_bytes;
+        const float * gs0 = W.w4_scale.data() + static_cast<size_t>(r + 0) * ng;
+        const float * gs1 = W.w4_scale.data() + static_cast<size_t>(r + 1) * ng;
+        const float * gs2 = W.w4_scale.data() + static_cast<size_t>(r + 2) * ng;
+        const float * gs3 = W.w4_scale.data() + static_cast<size_t>(r + 3) * ng;
+        float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
+
+        for (int32_t g = 0; g < ng; ++g) {
+            const __m512i vx = _mm512_loadu_si512(reinterpret_cast<const __m512i *>(qx_split + g * G));
+            const int32_t gbias = qx_gsum[g];
+
+            const __m256i p0 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(wr0 + g * 32));
+            const __m512i w0 = _mm512_inserti64x4(_mm512_castsi256_si512(_mm256_and_si256(p0, v_mask)),
+                                                  _mm256_and_si256(_mm256_srli_epi16(p0, 4), v_mask), 1);
+            const __m256i p1 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(wr1 + g * 32));
+            const __m512i w1 = _mm512_inserti64x4(_mm512_castsi256_si512(_mm256_and_si256(p1, v_mask)),
+                                                  _mm256_and_si256(_mm256_srli_epi16(p1, 4), v_mask), 1);
+            const __m256i p2 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(wr2 + g * 32));
+            const __m512i w2 = _mm512_inserti64x4(_mm512_castsi256_si512(_mm256_and_si256(p2, v_mask)),
+                                                  _mm256_and_si256(_mm256_srli_epi16(p2, 4), v_mask), 1);
+            const __m256i p3 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(wr3 + g * 32));
+            const __m512i w3 = _mm512_inserti64x4(_mm512_castsi256_si512(_mm256_and_si256(p3, v_mask)),
+                                                  _mm256_and_si256(_mm256_srli_epi16(p3, 4), v_mask), 1);
+
+            const int32_t a0 = _mm512_reduce_add_epi32(_mm512_dpbusd_epi32(_mm512_setzero_si512(), w0, vx)) - gbias;
+            const int32_t a1 = _mm512_reduce_add_epi32(_mm512_dpbusd_epi32(_mm512_setzero_si512(), w1, vx)) - gbias;
+            const int32_t a2 = _mm512_reduce_add_epi32(_mm512_dpbusd_epi32(_mm512_setzero_si512(), w2, vx)) - gbias;
+            const int32_t a3 = _mm512_reduce_add_epi32(_mm512_dpbusd_epi32(_mm512_setzero_si512(), w3, vx)) - gbias;
+
+            s0 = s0 + (static_cast<float>(a0) * (gs0[g] * scale_x));
+            s1 = s1 + (static_cast<float>(a1) * (gs1[g] * scale_x));
+            s2 = s2 + (static_cast<float>(a2) * (gs2[g] * scale_x));
+            s3 = s3 + (static_cast<float>(a3) * (gs3[g] * scale_x));
+        }
+        y[r + 0] = s0;
+        y[r + 1] = s1;
+        y[r + 2] = s2;
+        y[r + 3] = s3;
+    }
+    for (; r < rows; ++r) {
+        const uint8_t * wr = W.w4_data.data() + static_cast<size_t>(r) * row_bytes;
+        const float * gs = W.w4_scale.data() + static_cast<size_t>(r) * ng;
+        float s = 0.0f;
+        for (int32_t g = 0; g < ng; ++g) {
+            const __m512i vx = _mm512_loadu_si512(reinterpret_cast<const __m512i *>(qx_split + g * G));
+            const __m256i p = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(wr + g * 32));
+            const __m512i w_u8 = _mm512_inserti64x4(_mm512_castsi256_si512(_mm256_and_si256(p, v_mask)),
+                                                    _mm256_and_si256(_mm256_srli_epi16(p, 4), v_mask), 1);
+            const int32_t acc = _mm512_reduce_add_epi32(_mm512_dpbusd_epi32(_mm512_setzero_si512(), w_u8, vx)) - qx_gsum[g];
+            s = s + (static_cast<float>(acc) * (gs[g] * scale_x));
+        }
+        y[r] = s;
+    }
+}
+
+__attribute__((noipa))
+void matmat_w4a8_vnni(const W8Matrix & W, const int8_t * qx, int32_t x_stride,
+                      const float * scale_x, float * y, int32_t y_stride, int32_t M) {
+    constexpr int32_t G = 64;
+    const int32_t cols = W.cols;
+    const int32_t ng = cols / G;
+
+    thread_local std::vector<int8_t> qx_split;
+    thread_local std::vector<int32_t> qx_gsum;
+    const size_t need_split = static_cast<size_t>(M) * cols;
+    const size_t need_gsum = static_cast<size_t>(M) * ng;
+    if (qx_split.size() < need_split) qx_split.resize(need_split);
+    if (qx_gsum.size() < need_gsum) qx_gsum.resize(need_gsum);
+
     for (int32_t m = 0; m < M; ++m) {
         const int8_t * xm = qx + static_cast<size_t>(m) * x_stride;
         int8_t * dm = qx_split.data() + static_cast<size_t>(m) * cols;
@@ -209,32 +320,21 @@ void matmat_w4a8_vnni(const W8Matrix & W, const int8_t * qx, int32_t x_stride,
         }
     }
 
-    const __m256i v_mask = _mm256_set1_epi8(0x0F);
-    std::vector<float> sums(M);
-
-    for (int32_t r = 0; r < rows; ++r) {
-        const uint8_t * wr = W.w4_data.data() + static_cast<size_t>(r) * (cols / 2);
-        const float * gs = W.w4_scale.data() + static_cast<size_t>(r) * ng;
-        for (int32_t m = 0; m < M; ++m) sums[m] = 0.0f;
-
-        for (int32_t g = 0; g < ng; ++g) {
-            const __m256i p = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(wr + g * 32));
-            const __m256i lo = _mm256_and_si256(p, v_mask);
-            const __m256i hi = _mm256_and_si256(_mm256_srli_epi16(p, 4), v_mask);
-            const __m512i w_u8 = _mm512_inserti64x4(_mm512_castsi256_si512(lo), hi, 1);
-            const float gscale = gs[g];
-
-            for (int32_t m = 0; m < M; ++m) {
-                const __m512i vx = _mm512_loadu_si512(
-                    reinterpret_cast<const __m512i *>(qx_split.data() + static_cast<size_t>(m) * cols + g * G));
-                const __m512i acc_v = _mm512_dpbusd_epi32(_mm512_setzero_si512(), w_u8, vx);
-                const int32_t acc = _mm512_reduce_add_epi32(acc_v) - qx_gsum[static_cast<size_t>(m) * ng + g];
-                sums[m] = sums[m] + (static_cast<float>(acc) * (gscale * scale_x[m]));
-            }
-        }
-        for (int32_t m = 0; m < M; ++m) {
-            y[static_cast<size_t>(m) * y_stride + r] = sums[m];
-        }
+    int32_t m0 = 0;
+    for (; m0 + 7 < M; m0 += 8) {
+        matmat_w4a8_vnni_tile<8>(W, qx_split.data() + static_cast<size_t>(m0) * cols,
+                                 qx_gsum.data() + static_cast<size_t>(m0) * ng,
+                                 scale_x + m0, y + static_cast<size_t>(m0) * y_stride, y_stride);
+    }
+    for (; m0 + 3 < M; m0 += 4) {
+        matmat_w4a8_vnni_tile<4>(W, qx_split.data() + static_cast<size_t>(m0) * cols,
+                                 qx_gsum.data() + static_cast<size_t>(m0) * ng,
+                                 scale_x + m0, y + static_cast<size_t>(m0) * y_stride, y_stride);
+    }
+    for (; m0 < M; ++m0) {
+        matvec_w4a8_vnni_4row(W, qx_split.data() + static_cast<size_t>(m0) * cols,
+                              qx_gsum.data() + static_cast<size_t>(m0) * ng,
+                              scale_x[m0], y + static_cast<size_t>(m0) * y_stride);
     }
 }
 

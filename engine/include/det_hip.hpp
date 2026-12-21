@@ -38,6 +38,11 @@ public:
                                int32_t batch_size, int32_t pos,
                                int32_t * syms_out, RansSymbol * rans_out);
 
+    void spec_verify_prefill(const int32_t * inp, const int32_t * draft, int32_t k, int32_t start_pos,
+                             RansSymbol * draft_rans_out);
+
+    void spec_resolve_slot(int32_t j, uint32_t slot, int32_t * sym_out, RansSymbol * rans_out);
+
     const ModelConfig & cfg() const { return cfg_; }
 
 private:

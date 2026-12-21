@@ -3,6 +3,8 @@
 #include "det_math.hpp"
 #include "det_model.hpp"
 #include "det_sha256.hpp"
+#include "det_speculative.hpp"
+#include "det_tokenizer.hpp"
 
 #include <chrono>
 #include <cmath>
@@ -317,6 +319,90 @@ int main(int argc, char ** argv) {
             require(ta[t].cdf_sha256 == tb[t].cdf_sha256, "W4A8 scalar == vnni CDF hash");
         }
         std::cout << "  PASS (0-bit diff: W4A8 Scalar == AVX-512 VNNI across " << N << " tokens)\n";
+    }
+
+    // 6. Real-text tokenizer + rANS + exact speculative decompression regression test
+    {
+        std::cout << "[6/6] Testing real-text rANS + exact speculative decompression...\n";
+        const std::string sample =
+            "def deterministic_compress(tokens, model):\n"
+            "    # Deterministic lossless compression with exact speculative decompression.\n"
+            "    total = 0\n"
+            "    for token in tokens:\n"
+            "        total += deterministic_compress_step(token, model)\n"
+            "    return total\n"
+            "\n"
+            "def deterministic_decompress(tokens, model):\n"
+            "    # Deterministic lossless compression with exact speculative decompression.\n"
+            "    total = 0\n"
+            "    for token in tokens:\n"
+            "        total += deterministic_compress_step(token, model)\n"
+            "    return total\n";
+
+        ByteBpeTokenizer tok;
+        tok.init(weights.vocab_tokens, weights.bpe_merges);
+        const auto toks = tok.encode_bytes(reinterpret_cast<const uint8_t *>(sample.data()), sample.size());
+        require(tok.decode_bytes(toks) == sample, "Real-text tokenizer round-trip");
+
+        const int32_t M = static_cast<int32_t>(toks.size());
+        const int32_t V = weights.cfg.vocab_size;
+        std::vector<int32_t> inp(M);
+        inp[0] = weights.cfg.bos_id;
+        for (int32_t i = 1; i < M; ++i) inp[i] = toks[i - 1];
+
+        ScalarOracle oracle(weights, M + 32, /*use_vnni=*/true);
+        std::vector<float> logits;
+        oracle.forward_chunk(inp.data(), M, 0, logits, nullptr);
+
+        std::vector<RansSymbol> syms(M);
+        Cdf24 cdf;
+        for (int32_t t = 0; t < M; ++t) {
+            cdf.build_from_logits(logits.data() + static_cast<size_t>(t) * V, V);
+            syms[t] = {cdf.cdf[toks[t]], cdf.freq[toks[t]]};
+        }
+        const auto bitstream = Rans24::encode_block(syms);
+        const std::string bs_hash = Sha256::hash_bytes(bitstream.data(), bitstream.size());
+
+        // Exact speculative decompression
+        Rans24::Decoder dec;
+        dec.init(bitstream.data(), bitstream.size());
+        oracle.reset_kv();
+        SuffixCopyProposer prop;
+        prop.reset(M);
+        std::vector<int32_t> rec;
+        rec.reserve(M);
+        std::vector<int32_t> draft(7), sinp(8);
+        int32_t cur = weights.cfg.bos_id;
+        int32_t pos = 0;
+        int32_t n_calls = 0;
+        int32_t n_accepts = 0;
+        while (pos < M) {
+            const int32_t k = prop.propose(draft.data(), std::min<int32_t>(7, M - pos - 1));
+            sinp[0] = cur;
+            for (int32_t j = 0; j < k; ++j) sinp[j + 1] = draft[j];
+            std::vector<float> sl;
+            oracle.forward_chunk(sinp.data(), k + 1, pos, sl, nullptr);
+            ++n_calls;
+            for (int32_t j = 0; j <= k; ++j) {
+                cdf.build_from_logits(sl.data() + static_cast<size_t>(j) * V, V);
+                const int32_t sym = cdf.lookup(dec.peek_slot());
+                dec.advance(cdf.cdf[sym], cdf.freq[sym]);
+                rec.push_back(sym);
+                prop.push(sym);
+                cur = sym;
+                ++pos;
+                if (j < k) {
+                    if (sym == draft[j]) ++n_accepts;
+                    else break;
+                }
+            }
+        }
+        require(rec == toks, "Speculative decompressed tokens exact match");
+        require(dec.x == Rans24::RANS_L && dec.ptr == dec.end, "Speculative rANS final state");
+        require(n_accepts > 0, "Speculative proposer achieved accepts on repetitive real text");
+        std::cout << "  PASS (" << sample.size() << " B -> " << bitstream.size()
+                  << " B, sha256=" << bs_hash.substr(0, 16) << "..., "
+                  << M << " toks in " << n_calls << " calls, " << n_accepts << " spec accepts)\n";
     }
 
     std::cout << "ALL DETERMINISM TESTS PASSED.\n";
