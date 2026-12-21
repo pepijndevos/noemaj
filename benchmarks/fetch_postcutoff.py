@@ -156,7 +156,7 @@ def fetch_new_articles(lang: str, target_bytes: int) -> tuple[bytes, int]:
 
 
 def main() -> int:
-    out_dir = Path("/home/pepijn/code/llms/compressor/corpus")
+    out_dir = Path(__file__).resolve().parent.parent / "corpus"
     out_dir.mkdir(parents=True, exist_ok=True)
     for lang, fname in [("en", "en_postcutoff.txt"), ("nl", "nl_postcutoff.txt")]:
         print(f"Fetching late-2026 {lang}.wikipedia.org new articles...", flush=True)
