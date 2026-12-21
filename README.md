@@ -23,22 +23,28 @@ For the full design rationale and comparison with related systems (`ts_zip`, `nn
 
 ---
 
-## Headline Compression Results
+## Headline Results
 
-Measured on an uncontaminated 4-slice post-cutoff corpus (`en_postcutoff.txt`, `nl_postcutoff.txt`, `code.txt`, `logs_json.txt`, `block_size = 1024`). Lower **bits per byte (bpb)** is better (`8.0 bpb` = uncompressed):
+Compression ratios are measured on an uncontaminated 4-slice post-cutoff corpus (English, Dutch, source code, and logs/JSON; `block_size = 1024`). Lower **bits per byte (bpb)** is better (`8.0 bpb` = uncompressed):
 
-| Codec / Model | Model Size | English | Dutch | Code | Logs / JSON | **Mean bpb** | vs. `brotli-11` |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| `gzip -9` | — | 3.040 | 3.027 | 2.263 | 2.106 | 2.609 | 0.77× |
-| `zstd -19` | — | 2.615 | 2.560 | 1.857 | 1.386 | 2.105 | 0.95× |
-| `xz -9` | — | 2.558 | 2.506 | 1.816 | 1.336 | 2.054 | 0.97× |
-| `brotli -11` | — | 2.425 | 2.482 | 1.787 | 1.290 | 1.996 | 1.00× |
-| **`SmolLM2-135M` (Base) Q8_0** | 145 MB | 0.944 | 1.972 | 0.995 | 1.215 | **1.282** | **1.56×** (2.57× on EN) |
-| **`SmolLM2-360M` (Base) Q8_0** | 386 MB | 0.867 | 1.696 | 0.883 | 1.142 | **1.147** | **1.74×** (2.80× on EN) |
-| **`Qwen3-0.6B-Base` Q8_0** | 639 MB | 0.836 | 1.265 | **0.711** | **1.012** | **0.956** | **2.09×** (2.90× on EN) |
-| **`TinyLlama-1.1B` (Base) Q4_K_M** | 669 MB | **0.772** | 1.058 | 0.753 | 1.080 | **0.916** | **2.18×** (3.14× on EN) |
+| Codec / Model | Model Size | Mean bpb | vs. `brotli-11` | Speed (Encode / Decode) |
+|---|---:|---:|---:|---:|
+| `gzip -9` | — | 2.609 | 0.77× | 19.7 / 193 MB/s (CPU) |
+| `zstd -19` | — | 2.105 | 0.95× | 5.0 / 217 MB/s (CPU) |
+| `xz -9` | — | 2.054 | 0.97× | 5.5 / 91 MB/s (CPU) |
+| `brotli -11` | — | 1.996 | 1.00× | 1.0 / 163 MB/s (CPU) |
+| **`SmolLM2-135M`** (Base, 8-bit) | 145 MB | **1.282** | **1.56×** | **64.8 / 22.2 KB/s** (CUDA) · **5.4 / 4.4 KB/s** (CPU, 4-bit) |
+| **`SmolLM2-360M`** (Base, 8-bit) | 386 MB | **1.147** | **1.74×** | 4.6 / 0.5 KB/s *(CPU survey)* |
+| **`Qwen3-0.6B-Base`** (8-bit) | 639 MB | **0.956** | **2.09×** | 2.3 / 0.3 KB/s *(CPU survey; GPU supported)* |
+| **`TinyLlama-1.1B`** (Base, 4-bit) | 669 MB | **0.916** | **2.18×** | 2.6 / 0.3 KB/s *(CPU survey)* |
 
-Full survey tables, block-size sweeps, and raw JSONL data are in [benchmarks/results/model_survey.md](benchmarks/results/model_survey.md).
+Measured end-to-end with `detzip verify` (`SmolLM2-135M`, 500 KB post-cutoff English, `--batch 32`):
+- **CUDA (8-bit):** `1.052 bpb` (**7.61×**) — **64.8 KB/s** encode, **22.2 KB/s** decode
+- **CUDA (4-bit):** `1.152 bpb` (**6.95×**) — **52.0 KB/s** encode, **21.1 KB/s** decode
+- **HIP (4-bit):** `1.152 bpb` (**6.95×**, byte-identical archive) — **22.2 KB/s** encode, **10.9 KB/s** decode
+- **CPU AVX-512 (16T, 4-bit):** **5.4 KB/s** encode, **4.4 KB/s** decode
+
+Full per-slice tables (English, Dutch, code, logs), block-size sweeps, and raw JSONL data are in [benchmarks/results/model_survey.md](benchmarks/results/model_survey.md).
 
 ---
 
