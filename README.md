@@ -25,26 +25,21 @@ For the full design rationale and comparison with related systems (`ts_zip`, `nn
 
 ## Headline Results
 
-Compression ratios are measured on an uncontaminated 4-slice post-cutoff corpus (English, Dutch, source code, and logs/JSON; `block_size = 1024`). Lower **bits per byte (bpb)** is better (`8.0 bpb` = uncompressed):
+Measured end-to-end on post-cutoff English text (`en_postcutoff.txt`, `block_size = 1024`, 8-bit weights). Lower **bits per byte (bpb)** is better (`8.0 bpb` = uncompressed):
 
-| Codec / Model | Model Size | Mean bpb | vs. `brotli-11` | Speed (Encode / Decode) |
-|---|---:|---:|---:|---:|
-| `gzip -9` | — | 2.609 | 0.77× | 19.7 / 193 MB/s (CPU) |
-| `zstd -19` | — | 2.105 | 0.95× | 5.0 / 217 MB/s (CPU) |
-| `xz -9` | — | 2.054 | 0.97× | 5.5 / 91 MB/s (CPU) |
-| `brotli -11` | — | 1.996 | 1.00× | 1.0 / 163 MB/s (CPU) |
-| **`SmolLM2-135M`** (Base, 8-bit) | 145 MB | **1.282** | **1.56×** | **64.8 / 22.2 KB/s** (CUDA) · **5.4 / 4.4 KB/s** (CPU, 4-bit) |
-| **`SmolLM2-360M`** (Base, 8-bit) | 386 MB | **1.147** | **1.74×** | 4.6 / 0.5 KB/s *(CPU survey)* |
-| **`Qwen3-0.6B-Base`** (8-bit) | 639 MB | **0.956** | **2.09×** | 2.3 / 0.3 KB/s *(CPU survey; GPU supported)* |
-| **`TinyLlama-1.1B`** (Base, 4-bit) | 669 MB | **0.916** | **2.18×** | 2.6 / 0.3 KB/s *(CPU survey)* |
+| Codec / Model | Model Size | bpb | Ratio | CPU (Enc / Dec) | GPU CUDA (Enc / Dec) |
+|---|---:|---:|---:|---:|---:|
+| `gzip -9` | — | 3.040 | 2.63× | 19.7 / 193 MB/s | — |
+| `zstd -19` | — | 2.615 | 3.06× | 5.0 / 217 MB/s | — |
+| `xz -9` | — | 2.558 | 3.13× | 5.5 / 91 MB/s | — |
+| `brotli -11` | — | 2.425 | 3.30× | 1.0 / 163 MB/s | — |
+| **`SmolLM2-135M`** (Base, 8-bit) | 145 MB | **1.052** | **7.61×** | **6.1 / 3.9 KB/s** | **64.8 / 22.2 KB/s** |
+| **`SmolLM2-360M`** (Base, 8-bit) | 386 MB | **0.971** | **8.24×** | **3.4 / 1.8 KB/s** | **36.0 / 7.8 KB/s** |
+| **`Qwen3-0.6B-Base`** (8-bit) | 639 MB | **0.935** | **8.56×** | **2.4 / 1.2 KB/s** | **19.1 / 5.5 KB/s** |
 
-Measured end-to-end with `detzip verify` (`SmolLM2-135M`, 500 KB post-cutoff English, `--batch 32`):
-- **CUDA (8-bit):** `1.052 bpb` (**7.61×**) — **64.8 KB/s** encode, **22.2 KB/s** decode
-- **CUDA (4-bit):** `1.152 bpb` (**6.95×**) — **52.0 KB/s** encode, **21.1 KB/s** decode
-- **HIP (4-bit):** `1.152 bpb` (**6.95×**, byte-identical archive) — **22.2 KB/s** encode, **10.9 KB/s** decode
-- **CPU AVX-512 (16T, 4-bit):** **5.4 KB/s** encode, **4.4 KB/s** decode
-
-Full per-slice tables (English, Dutch, code, logs), block-size sweeps, and raw JSONL data are in [benchmarks/results/model_survey.md](benchmarks/results/model_survey.md).
+- **Hardware:** CPU = 16-thread AVX-512 (`detzip`, 64 KB slice); GPU = NVIDIA Turing CUDA (`detzip_cuda`, 500 KB file, `--batch 16–32`).
+- **AMD HIP & 4-bit weights (`--w4`):** `SmolLM2-135M` compresses the same 500 KB file to `1.152 bpb` (**6.95×**) at **52.0 / 21.1 KB/s** on CUDA and **22.2 / 10.9 KB/s** on AMD RDNA 3 HIP—producing byte-identical `.detz` archives.
+- Multi-domain compression ratios (English, Dutch, source code, logs/JSON) and block-size sweeps are in [benchmarks/results/model_survey.md](benchmarks/results/model_survey.md).
 
 ---
 
