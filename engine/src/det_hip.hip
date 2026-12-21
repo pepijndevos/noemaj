@@ -15,9 +15,23 @@
 #define cudaMalloc hipMalloc
 #define cudaFree(p) (void)hipFree(p)
 #define cudaMemcpy hipMemcpy
+#define cudaMemcpyAsync hipMemcpyAsync
 #define cudaMemset hipMemset
 #define cudaMemcpyHostToDevice hipMemcpyHostToDevice
 #define cudaMemcpyDeviceToHost hipMemcpyDeviceToHost
+#define cudaStream_t hipStream_t
+#define cudaStreamCreate hipStreamCreate
+#define cudaStreamDestroy(s) (void)hipStreamDestroy(s)
+#define cudaStreamSynchronize hipStreamSynchronize
+#define cudaGraph_t hipGraph_t
+#define cudaGraphExec_t hipGraphExec_t
+#define cudaStreamBeginCapture hipStreamBeginCapture
+#define cudaStreamEndCapture hipStreamEndCapture
+#define cudaStreamCaptureModeGlobal hipStreamCaptureModeGlobal
+#define cudaGraphDestroy(g) (void)hipGraphDestroy(g)
+#define cudaGraphExecDestroy(e) (void)hipGraphExecDestroy(e)
+#define cudaGraphLaunch hipGraphLaunch
+#define DET_GRAPH_INSTANTIATE(exec, g) hipGraphInstantiate((exec), (g), nullptr, nullptr, 0)
 
 // Exact non-saturating signed int8x4 -> int32 dot product on RDNA3 (gfx1102: v_dot4_i32_iu8)
 __device__ inline int32_t det_hip_sdot4(int32_t a, int32_t b, int32_t c) {

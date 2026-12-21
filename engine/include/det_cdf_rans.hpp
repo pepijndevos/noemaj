@@ -20,6 +20,7 @@ struct Cdf24 {
     int32_t vocab_size = 0;
     std::vector<uint32_t> freq;       // [V], freq[v] >= 1, sum == CDF_TOTAL
     std::vector<uint32_t> cdf;        // [V + 1], cdf[0] == 0, cdf[V] == CDF_TOTAL
+    std::vector<float> probs_buf;     // reusable scratch [V] (zero heap churn per token)
     uint32_t bucket_start[CDF_BUCKETS + 1]{}; // token index boundaries for 256 coarse buckets
 
     void build_from_logits(const float * logits, int32_t V) {
@@ -29,6 +30,7 @@ struct Cdf24 {
         vocab_size = V;
         freq.resize(V);
         cdf.resize(static_cast<size_t>(V) + 1U);
+        probs_buf.resize(V);
 
         // 1. Find max logit & lowest-index argmax (strict >)
         float max_v = logits[0];
@@ -41,7 +43,7 @@ struct Cdf24 {
         }
 
         // 2. Pure-integer declared_exp_q32 + deterministic 256-chunk tree sum (0-bit identical on CPU & GPU!)
-        std::vector<float> probs(V);
+        float * probs = probs_buf.data();
         float chunk_sums[CDF_BUCKETS];
         for (uint32_t b = 0; b < CDF_BUCKETS; ++b) {
             const int32_t v0 = static_cast<int32_t>((uint64_t(b) * uint64_t(V)) / CDF_BUCKETS);

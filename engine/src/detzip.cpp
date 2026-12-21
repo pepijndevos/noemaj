@@ -126,40 +126,54 @@ static std::vector<uint8_t> decompress_archive(const DetModelWeights & weights,
     const size_t n_blocks = ar.blocks.size();
     std::vector<std::string> decoded_blocks(n_blocks);
 
-    const int workers = std::max(1, std::min<int>(n_threads, static_cast<int>(n_blocks)));
-    std::atomic<size_t> next_blk{0};
+    // Only batch multiple blocks per thread once all worker threads are saturated!
+    const size_t B_grp = std::min<size_t>(8U, std::max<size_t>(1U, n_blocks / static_cast<size_t>(std::max(1, n_threads))));
+
+    const size_t n_groups = (n_blocks + B_grp - 1U) / B_grp;
+    const int workers = std::max(1, std::min<int>(n_threads, static_cast<int>(n_groups)));
+    std::atomic<size_t> next_grp{0};
 
     auto worker_fn = [&]() {
-        ScalarOracle oracle(weights, static_cast<int32_t>(ar.block_size) + 16);
+        ScalarOracle oracle(weights, static_cast<int32_t>(ar.block_size) + 16, /*use_vnni=*/true,
+                            static_cast<int32_t>(B_grp));
         const int32_t V = weights.cfg.vocab_size;
         std::vector<float> step_logits;
         Cdf24 cdf;
 
         while (true) {
-            const size_t b = next_blk.fetch_add(1U);
-            if (b >= n_blocks) break;
+            const size_t g = next_grp.fetch_add(1U);
+            if (g >= n_groups) break;
 
-            const auto & blk = ar.blocks[b];
-            Rans24::Decoder dec;
-            dec.init(blk.rans_bytes.data(), blk.rans_bytes.size());
+            const size_t b0 = g * B_grp;
+            const int32_t B = static_cast<int32_t>(std::min<size_t>(B_grp, n_blocks - b0));
+            uint32_t max_len = 0;
+            std::vector<Rans24::Decoder> decs(B);
+            std::vector<int32_t> cur(B, weights.cfg.bos_id);
+            for (int32_t i = 0; i < B; ++i) {
+                const auto & blk = ar.blocks[b0 + i];
+                decs[i].init(blk.rans_bytes.data(), blk.rans_bytes.size());
+                if (blk.n_tokens > max_len) max_len = blk.n_tokens;
+                decoded_blocks[b0 + i].reserve(blk.n_tokens * 4U);
+            }
+
             oracle.reset_kv();
-
-            int32_t cur = weights.cfg.bos_id;
-            std::string out_blk;
-            out_blk.reserve(blk.n_tokens * 4U);
-
-            for (uint32_t t = 0; t < blk.n_tokens; ++t) {
-                oracle.forward_chunk(&cur, 1, static_cast<int32_t>(t), step_logits, nullptr);
-                cdf.build_from_logits(step_logits.data(), V);
-                const int32_t sym = cdf.lookup(dec.peek_slot());
-                dec.advance(cdf.cdf[sym], cdf.freq[sym]);
-                out_blk.append(tok.token_bytes(sym));
-                cur = sym;
+            for (uint32_t t = 0; t < max_len; ++t) {
+                oracle.forward_step_batch(cur.data(), B, static_cast<int32_t>(t), step_logits);
+                for (int32_t i = 0; i < B; ++i) {
+                    if (t < ar.blocks[b0 + i].n_tokens) {
+                        cdf.build_from_logits(step_logits.data() + static_cast<size_t>(i) * V, V);
+                        const int32_t sym = cdf.lookup(decs[i].peek_slot());
+                        decs[i].advance(cdf.cdf[sym], cdf.freq[sym]);
+                        decoded_blocks[b0 + i].append(tok.token_bytes(sym));
+                        cur[i] = sym;
+                    }
+                }
             }
-            if (dec.x != Rans24::RANS_L || dec.ptr != dec.end) {
-                throw std::runtime_error("rANS final state mismatch in block " + std::to_string(b));
+            for (int32_t i = 0; i < B; ++i) {
+                if (decs[i].x != Rans24::RANS_L || decs[i].ptr != decs[i].end) {
+                    throw std::runtime_error("rANS final state mismatch in block " + std::to_string(b0 + i));
+                }
             }
-            decoded_blocks[b] = std::move(out_blk);
         }
     };
 
@@ -227,22 +241,36 @@ static DetzArchive compress_buffer_gpu(const DetModelWeights & weights,
         }
 
         gpu.reset_kv();
-        std::vector<int32_t> inp(B), tgt(B);
-        std::vector<RansSymbol> step_out(B);
-        for (uint32_t t = 0; t < max_len; ++t) {
+        const uint32_t T_chunk = static_cast<uint32_t>(std::max<int32_t>(1, 512 / B));
+        std::vector<int32_t> inp, tgt;
+        std::vector<RansSymbol> chunk_out;
+        for (uint32_t t0 = 0; t0 < max_len; t0 += T_chunk) {
+            const uint32_t tc = std::min(T_chunk, max_len - t0);
+            const size_t M = static_cast<size_t>(B) * tc;
+            inp.resize(M);
+            tgt.resize(M);
+            chunk_out.resize(M);
             for (int32_t i = 0; i < B; ++i) {
                 const size_t off = (b0 + i) * block_size;
-                if (t < lens[i]) {
-                    inp[i] = (t == 0) ? weights.cfg.bos_id : tokens[off + t - 1U];
-                    tgt[i] = tokens[off + t];
-                } else {
-                    inp[i] = weights.cfg.bos_id;
-                    tgt[i] = weights.cfg.bos_id;
+                for (uint32_t dt = 0; dt < tc; ++dt) {
+                    const uint32_t t = t0 + dt;
+                    const size_t idx = static_cast<size_t>(i) * tc + dt;
+                    if (t < lens[i]) {
+                        inp[idx] = (t == 0) ? weights.cfg.bos_id : tokens[off + t - 1U];
+                        tgt[idx] = tokens[off + t];
+                    } else {
+                        inp[idx] = weights.cfg.bos_id;
+                        tgt[idx] = weights.cfg.bos_id;
+                    }
                 }
             }
-            gpu.compress_step_batch(inp.data(), tgt.data(), B, static_cast<int32_t>(t), step_out.data());
+            gpu.compress_chunk_batch(inp.data(), tgt.data(), B, static_cast<int32_t>(t0),
+                                     static_cast<int32_t>(tc), chunk_out.data());
             for (int32_t i = 0; i < B; ++i) {
-                if (t < lens[i]) block_syms[i][t] = step_out[i];
+                for (uint32_t dt = 0; dt < tc; ++dt) {
+                    const uint32_t t = t0 + dt;
+                    if (t < lens[i]) block_syms[i][t] = chunk_out[static_cast<size_t>(i) * tc + dt];
+                }
             }
         }
         for (int32_t i = 0; i < B; ++i) {

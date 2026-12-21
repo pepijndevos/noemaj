@@ -30,6 +30,10 @@ public:
                              int32_t batch_size, int32_t pos,
                              RansSymbol * syms_out);
 
+    void compress_chunk_batch(const int32_t * input_tokens, const int32_t * target_tokens,
+                              int32_t batch_size, int32_t start_pos, int32_t n_tokens,
+                              RansSymbol * syms_out);
+
     void decompress_step_batch(const int32_t * input_tokens, const uint32_t * slots,
                                int32_t batch_size, int32_t pos,
                                int32_t * syms_out, RansSymbol * rans_out);

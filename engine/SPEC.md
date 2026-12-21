@@ -78,7 +78,7 @@ All deterministic translation units MUST be compiled with:
 
 - **Logits → `uint32_t freq[V]` (`TOTAL = 1u << 24 = 16,777,216`, `MIN_PROB = 1`):**
   1. `m = max_{v=0}^{V-1} logits[v]`.
-  2. `p[v] = declared_exp_q32(logits[v] - m)`, ascending `sum_p = sum_{v=0}^{V-1} p[v]`.
+  2. `p[v] = declared_exp_q32(logits[v] - m)`. Sum `p[v]` using a fixed 256-chunk deterministic tree sum: for chunk `b = 0..255`, `v0 = (b * V) / 256`, `v1 = ((b + 1) * V) / 256`, ascending `chunk_sums[b] = sum_{v=v0}^{v1-1} p[v]`, then ascending `sum_p = sum_{b=0}^{255} chunk_sums[b]`.
   3. `avail = TOTAL - V` (reserving 1 for every symbol).
   4. `freq[v] = 1 + uint32_t(floor((p[v] / sum_p) * float(avail)))` (clamped if needed so `sum <= TOTAL`).
   5. Let `argmax` = lowest index `v` maximizing `logits[v]` (strict `>`). Add `int64_t(TOTAL) - int64_t(sum_freq)` to `freq[argmax]`.

@@ -60,10 +60,6 @@ test-cuda: build/test_cuda_parity
 	./build/test_cuda_parity ../../models/compressor/Qwen3-0.6B-Base.Q8_0.gguf
 
 test-hip: build/test_hip_parity build/detzip_hip
-
-build/detzip_hip: src/detzip.cpp build/det_oracle.o build/det_hip.o include/det_tokenizer.hpp include/det_container.hpp include/det_hip.hpp
-	@mkdir -p build
-	$(CXX) $(CXXFLAGS) -DDET_ENABLE_HIP src/detzip.cpp build/det_oracle.o build/det_hip.o $(LDFLAGS) $(HIP_LDFLAGS) -o $@
 	./build/test_hip_parity ../../models/compressor/SmolLM2-135M.Q8_0.gguf
 	./build/test_hip_parity ../../models/compressor/Qwen3-0.6B-Base.Q8_0.gguf
 

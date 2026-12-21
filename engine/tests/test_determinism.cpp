@@ -293,6 +293,32 @@ int main(int argc, char ** argv) {
                     static_cast<double>(M) / sec);
     }
 
+    // 5. W4A8 (G=64) Scalar == AVX-512 VNNI parity check
+    {
+        std::cout << "[5/5] Testing W4A8 (G=64) Scalar == AVX-512 VNNI (0-bit diff)...\n";
+        DetModelWeights w4_weights = weights;
+        convert_backbone_to_w4a8(w4_weights);
+        const int32_t V = w4_weights.cfg.vocab_size;
+        std::vector<int32_t> seq = {w4_weights.cfg.bos_id, 504, 2118, 314, 260, 1234, 42, 999};
+        for (auto & t : seq) t = ((t % V) + V) % V;
+        const int32_t N = static_cast<int32_t>(seq.size());
+
+        ScalarOracle w4_scalar(w4_weights, 64, /*use_vnni=*/false);
+        ScalarOracle w4_vnni(w4_weights, 64, /*use_vnni=*/true);
+        std::vector<float> la, lb;
+        std::vector<LayerTrace> ta, tb;
+        w4_scalar.forward_chunk(seq.data(), N, 0, la, &ta);
+        w4_vnni.forward_chunk(seq.data(), N, 0, lb, &tb);
+        for (int32_t t = 0; t < N; ++t) {
+            for (int32_t l = 0; l < w4_weights.cfg.n_layers; ++l) {
+                require(ta[t].layer_sha256[l] == tb[t].layer_sha256[l], "W4A8 scalar == vnni layer hash");
+            }
+            require(ta[t].logits_sha256 == tb[t].logits_sha256, "W4A8 scalar == vnni logits hash");
+            require(ta[t].cdf_sha256 == tb[t].cdf_sha256, "W4A8 scalar == vnni CDF hash");
+        }
+        std::cout << "  PASS (0-bit diff: W4A8 Scalar == AVX-512 VNNI across " << N << " tokens)\n";
+    }
+
     std::cout << "ALL DETERMINISM TESTS PASSED.\n";
     return 0;
 }

@@ -125,8 +125,20 @@ DET_HD inline float declared_exp_q32(float x) {
 
     constexpr int64_t unit = int64_t{1} << 32U;
     constexpr int64_t ln2 = 2977044472LL; // round(ln(2) * 2^32)
-    const int64_t quotient = fixed / ln2;
-    const int64_t remainder = fixed % ln2;
+    // Exact division by ln2 for 0 <= fixed < 2^40 via 64x64->128 multiply-high (2^64 / ln2 = 6196330062.478...).
+    constexpr uint64_t inv_ln2_64 = 6196330062ULL;
+    uint64_t q_u64 = 0;
+#if defined(__CUDA_ARCH__)
+    q_u64 = __umul64hi(static_cast<uint64_t>(fixed), inv_ln2_64);
+#else
+    q_u64 = static_cast<uint64_t>((static_cast<unsigned __int128>(static_cast<uint64_t>(fixed)) * inv_ln2_64) >> 64U);
+#endif
+    int64_t quotient = static_cast<int64_t>(q_u64);
+    int64_t remainder = fixed - quotient * ln2;
+    if (remainder >= ln2) {
+        remainder -= ln2;
+        ++quotient;
+    }
     const int64_t k = quotient + (remainder > ln2 / 2 || (remainder == ln2 / 2 && (quotient & 1) != 0) ? 1 : 0);
     const int sign = neg ? -1 : 1;
     const int64_t r = sign * (fixed - k * ln2);

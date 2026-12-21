@@ -35,6 +35,12 @@ public:
                              int32_t batch_size, int32_t pos,
                              RansSymbol * syms_out);
 
+    // Batched prefill compression: advance `batch_size` streams by `n_tokens` steps from `start_pos`.
+    // Layouts: [batch_size, n_tokens] row-major (index = b * n_tokens + t).
+    void compress_chunk_batch(const int32_t * input_tokens, const int32_t * target_tokens,
+                              int32_t batch_size, int32_t start_pos, int32_t n_tokens,
+                              RansSymbol * syms_out);
+
     // Fast GPU-side decompression step: advance `batch_size` streams at `pos`, build exact 24-bit CDF
     // on GPU, look up `slots[0..batch_size-1]`, and return `(decoded_sym, low, freq)` per stream.
     void decompress_step_batch(const int32_t * input_tokens, const uint32_t * slots,

@@ -4,21 +4,17 @@ Status as of 2026-12-18. Items marked [x] are done and verified.
 
 ## Done
 - [x] Part 0 CPU survey (`survey/`, `results/part0_cpu_summary.md`)
-- [x] Locked numerical spec (`engine/SPEC.md`): Hybrid Option A+, W8A8, Q8 KV, 24-bit CDF, rANS
-- [x] Scalar oracle + AVX-512 VNNI backend (0-bit diff)
-- [x] NVIDIA CUDA (sm_75) and AMD HIP (gfx1102) backends (0-bit diff vs CPU, identical archives)
+- [x] Locked numerical spec (`engine/SPEC.md`): Hybrid Option A+, W8A8, Q8 KV, 24-bit CDF (256-chunk tree sum), rANS
+- [x] Scalar oracle + AVX-512 VNNI backend (0-bit diff), including batched prefill GEMM, AVX-512 causal attention, batched multi-block CPU decode, and vectorized AVX-512 VNNI W4A8
+- [x] NVIDIA CUDA (sm_75, Turing INT8 Tensor Core WMMA + fused kernels + batched prefill + zero-scratch CDF + CUDA Graphs) and AMD HIP (gfx1102, fused kernels + batched prefill + zero-scratch CDF + HIP Graphs) backends (0-bit diff vs CPU, identical archives)
 - [x] `detzip` CLI (compress / decompress / verify), `.detz` container, raw-byte BPE tokenizer
-- [x] Experimental W4A8 (G=64) scalar profile
 
 ## Known gaps / caveats
 - Binary/ELF input is badly served by text LLMs (SmolLM2 expands it). Needs a typed-block router.
 - SmolLM2 vocab lacks 6 control bytes; handled by an 0x1B escape in the tokenizer.
-- CPU speed is DDR5-bandwidth-bound at B=1 per thread; GPU path is only ~10-16 KB/s.
-- W4A8 has no vectorized CPU kernel and no GPU path yet.
+- W4A8 has no GPU path yet (CPU now has a vectorized AVX-512 VNNI W4A8 kernel).
 - Tokenizer pre-split is a hand-written approximation of the Qwen2/SmolLM regex; only the encoder uses it,
   so the format is unaffected, but ratios depend on it.
-- `engine/SPEC.md` predates the 256-chunk CDF sum (now used on CPU+GPU); update the spec.
-- Makefile has duplicate `build/detzip_hip` / `build/detzip_cuda` recipes (harmless warnings).
 - Test token-ID fixtures in `test_determinism.cpp` are arbitrary; add a real-text regression hash.
 
 ## Next steps (priority order)
