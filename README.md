@@ -13,10 +13,11 @@ Pretrained small language models (135M–1B parameters) predict unseen text and 
 The catch is **determinism**: compression runs as parallel *prefill*, while decompression runs as autoregressive *decode*. In standard LLM engines, floating-point reassociation, FMA contraction, vendor `libm`/SFU transcendentals, and FlashAttention tiling cause slight numerical drift across batch sizes, compilers, and GPU vendors. A single 1-bit difference in a probability table breaks arithmetic decoding completely.
 
 **Noemaj** solves this by treating the inference math as the file format itself:
-- **Hybrid integer / specified-float arithmetic:** exact associative `int32` matrix multiplications (W8A8 and per-group W4A8) paired with zero-`libm`, pure-integer nonlinearities (`declared_exp_q32`, 0-ULP `rsqrt_exact`, Q14 RoPE, Q8 KV cache).
-- **0-bit diff across backends:** Scalar CPU, AVX-512 VNNI, NVIDIA CUDA (INT8 WMMA), and AMD HIP (`sdot4`) produce **bit-identical** logits, 24-bit CDFs, and `.detz` archives—with `prefill == decode == any chunking == any batch size`.
-- **Exact speculative decompression:** an L1-resident n-gram suffix-copy proposer verifies draft tokens in VRAM with zero logit transfer and zero bitstream change (up to **1.91×** faster single-stream GPU decode on logs/JSON).
-- **Tokenizer-free decoder:** raw-byte BPE encoding handles arbitrary bytes (NULs, invalid UTF-8, literal special tokens), while decoding uses only a `vocab[id] → bytes` lookup table.
+- **Exact integer matrix math:** model weights (8-bit, or optionally 4-bit) are multiplied against 8-bit quantized activations into exact 32-bit integer sums. Because integer addition is associative, CPU SIMD, NVIDIA tensor cores, and AMD GPUs all get the exact same result regardless of tiling or batch size.
+- **Strictly specified glue & pure-integer nonlinearities:** between matrix multiplies, values stay in standard 32-bit floats using only basic `+`, `-`, `*`, `/` in a fixed order (no fused multiply-add contraction, no FlashAttention tiling, and no vendor `libm` or GPU fast-math instructions). Nonlinear operations (`exp`, `1/sqrt`, rounding) are implemented in portable integer bit-math, and the final softmax is summed in a fixed 256-chunk tree so CPU and GPU produce the exact same 24-bit frequency table for rANS coding.
+- **0-bit diff across backends:** Scalar CPU, AVX-512, NVIDIA CUDA, and AMD HIP produce **bit-identical** `.detz` archives, and parallel prefill (compression) matches step-by-step decode (decompression) down to the last bit.
+- **Exact speculative decompression:** a tiny n-gram suffix-copy drafter guesses upcoming tokens from already-decoded history and verifies them in parallel on GPU with zero format change (up to **1.91×** faster single-stream decode on logs/JSON).
+- **Tokenizer-free decoder:** raw-byte BPE encoding handles arbitrary bytes (NULs, invalid UTF-8, literal special tokens), while decoding uses only a `token_id → bytes` lookup table.
 
 For the full design rationale and comparison with related systems (`ts_zip`, `nncp`, `Nacrith`, `L3TC`), see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). For the bit-level numerical specification, see [docs/SPEC.md](docs/SPEC.md).
 
@@ -75,7 +76,7 @@ Supported models: Llama-family (`SmolLM2`, `TinyLlama`) and `Qwen3` GGUFs in `Q8
 ./engine/build/detzip verify <model.gguf> input.txt --threads 8
 
 # Optional flags:
-#   --w4            Use per-group (G=64) W4A8 backbone weights (must match on decompress)
+#   --w4            Use 4-bit backbone weights instead of 8-bit (faster/smaller; must match on decompress)
 #   --block-size N  Tokens per independent block (default: 1024)
 #   --spec-k K      Speculative decode draft depth (-1=auto, 0=off, >0=force K)
 #   --batch B       GPU batch size for multi-block encode/decode (default: 32)
